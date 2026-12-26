@@ -329,11 +329,12 @@ func TestLoginRequiresPasswordWhenEnabled(t *testing.T) {
 	}
 }
 
-// TestAuthRejectsCrossOriginRequest 验证跨站请求被拒绝（CSRF）。
+// TestAuthRejectsCrossOriginCookieRequest 验证跨站 Cookie 请求被拒绝（CSRF）。
 //
 // 浏览器会自动携带 HttpOnly 会话 Cookie，因此没有 Origin 校验时，
 // 用户访问的任意第三方页面都能 POST /api/tasks/{id}/run 烧掉他的账号配额。
-func TestAuthRejectsCrossOriginRequest(t *testing.T) {
+// 而 SPA 显式携带的 Bearer 头第三方页面无法伪造，不受 Origin 校验限制。
+func TestAuthRejectsCrossOriginCookieRequest(t *testing.T) {
 	srv, st := newTestServer(t)
 	ctx := context.Background()
 	if err := st.SetSetting(ctx, "auth_password", mustHashForTest(t, "pw12345")); err != nil {
@@ -344,26 +345,37 @@ func TestAuthRejectsCrossOriginRequest(t *testing.T) {
 	tok, _ := data["token"].(string)
 	_ = rec
 
-	// 同 Origin 应放行。
+	// 同源 Cookie 应放行。
 	req := httptest.NewRequest(http.MethodGet, "/api/accounts", nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
 	req.Host = "pan.example.com"
 	req.Header.Set("Origin", "http://pan.example.com")
 	ok := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(ok, req)
-	if ok.Code == http.StatusUnauthorized {
-		t.Fatalf("同源请求不应被拒绝: %s", ok.Body.String())
+	if ok.Code == http.StatusUnauthorized || ok.Code == http.StatusForbidden {
+		t.Fatalf("同源 Cookie 请求不应被拒绝: %d %s", ok.Code, ok.Body.String())
 	}
 
-	// 跨 Origin 应拒绝。
+	// 跨站 Cookie 必须拒绝（CSRF 向量）。
 	req2 := httptest.NewRequest(http.MethodGet, "/api/accounts", nil)
-	req2.Header.Set("Authorization", "Bearer "+tok)
+	req2.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
 	req2.Host = "pan.example.com"
 	req2.Header.Set("Origin", "http://evil.example.net")
 	bad := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(bad, req2)
-	if bad.Code != http.StatusUnauthorized && bad.Code != http.StatusForbidden {
-		t.Errorf("跨站请求应被拒绝，得到 %d", bad.Code)
+	if bad.Code != http.StatusForbidden {
+		t.Errorf("跨站 Cookie 请求应被 403 拒绝，得到 %d: %s", bad.Code, bad.Body.String())
+	}
+
+	// 跨站 Bearer（SPA 正常路径）应放行，不受反代 Host 差异影响。
+	req3 := httptest.NewRequest(http.MethodPost, "/api/accounts/1/probe", nil)
+	req3.Header.Set("Authorization", "Bearer "+tok)
+	req3.Host = "127.0.0.1:8935"
+	req3.Header.Set("Origin", "https://pan.example.com")
+	bearer := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(bearer, req3)
+	if bearer.Code == http.StatusForbidden || bearer.Code == http.StatusUnauthorized {
+		t.Errorf("有效 Bearer 请求不应被 Origin 校验拒绝: %d %s", bearer.Code, bearer.Body.String())
 	}
 }
 

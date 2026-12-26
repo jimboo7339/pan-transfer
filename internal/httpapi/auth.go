@@ -103,24 +103,46 @@ func (s *Server) verifySession(ctx context.Context, token string) bool {
 // tokens into reverse-proxy access logs, shell history and Referer headers. It
 // is deliberately gone — the SPA sends Authorization: Bearer, and the browser
 // fallback uses the HttpOnly cookie.
+//
+// Bearer 先于 Origin 校验：SPA 把 token 放在 localStorage 并显式写入
+// Authorization 头，第三方页面既读不到它，也无法让浏览器自动附带这个头，
+// 因此 Bearer 请求天然免疫 CSRF。反代 + 公网域名场景下后端收到的 Host
+// 与浏览器 Origin 不一致，不应误伤 Bearer 请求（用户无需配置白名单）。
+// 只有 HttpOnly Cookie 兜底路径才依赖 Origin 校验防 CSRF。
 func (s *Server) checkAuth(r *http.Request) error {
 	ctx := r.Context()
 	if !s.authEnabled(ctx) {
+		return nil
+	}
+	if s.validBearer(r) {
 		return nil
 	}
 	if !s.originAllowed(r) {
 		return s.crossOriginError(r)
 	}
 	token := ""
-	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
-		token = strings.TrimPrefix(auth, "Bearer ")
-	} else if c, err := r.Cookie(cookieName); err == nil {
+	if c, err := r.Cookie(cookieName); err == nil {
 		token = c.Value
 	}
 	if token != "" && s.verifySession(ctx, token) {
 		return nil
 	}
 	return domain.Errorf(domain.CodeAuthExpired, "未登录或会话已过期")
+}
+
+// bearerToken 提取显式 Authorization: Bearer 会话，没有则返回空串。
+func bearerToken(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		return ""
+	}
+	return strings.TrimPrefix(auth, "Bearer ")
+}
+
+// validBearer 校验 Bearer 会话是否有效（有效即无需 Origin 校验）。
+func (s *Server) validBearer(r *http.Request) bool {
+	token := bearerToken(r)
+	return token != "" && s.verifySession(r.Context(), token)
 }
 
 // originAllowed rejects cross-site browser requests.

@@ -93,8 +93,9 @@ func TestOriginAllowedIgnoresSpoofedForwardedHost(t *testing.T) {
 	}
 }
 
-// TestOriginAllowlistForReverseProxy 验证方案 A：反代终止 TLS 后，
-// 浏览器 Origin 为公网域名、后端 Host 为内网地址时，由白名单放行同源操作。
+// TestOriginAllowlistForReverseProxy 验证反代终止 TLS 后，只靠 Cookie 兜底
+// 会话访问时，由 PAN_TRANSFER_ALLOWED_ORIGINS 放行公网 Origin；
+// 白名单外的 Origin 仍拒绝，且 403 文案给出可操作的修复提示。
 func TestOriginAllowlistForReverseProxy(t *testing.T) {
 	srv, st := newTestServer(t)
 	if err := st.SetSetting(t.Context(), "auth_password", mustHashForTest(t, "pw12345")); err != nil {
@@ -107,7 +108,7 @@ func TestOriginAllowlistForReverseProxy(t *testing.T) {
 
 	post := func(origin string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/accounts/1/probe", nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
 		req.Host = "127.0.0.1:8935"
 		req.Header.Set("Origin", origin)
 		res := httptest.NewRecorder()
@@ -141,6 +142,7 @@ func TestOriginAllowlistForReverseProxy(t *testing.T) {
 	logout := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
 	logout.Host = "127.0.0.1:8935"
 	logout.Header.Set("Origin", "https://pan.example.com")
+	logout.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
 	logoutRes := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(logoutRes, logout)
 	if logoutRes.Code != http.StatusForbidden ||

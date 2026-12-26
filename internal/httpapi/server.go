@@ -639,10 +639,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // 安全：这个端点不套 wrap（未登录也要能登出），但**必须校验 Origin**。
 // 早先它完全裸奔：任何人（无需登录）POST 一次就能 bumpSessionVersion，
 // 把用户所有已签发 token 全部作废，而且能被任意网页通过 form POST 触发。
-// 校验 Origin 后，跨站请求会被拒绝（浏览器会自动带上 Origin，
-// 而攻击者的页面无法伪造）。
+// 校验方式：SPA 显式携带 Bearer 时凭 token 认证（天然免疫 CSRF），
+// 否则要求 Origin 同源，拒绝跨站 form POST。
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if !s.originAllowed(r) {
+	if !s.validBearer(r) && !s.originAllowed(r) {
 		writeErr(w, s.crossOriginError(r))
 		return
 	}
