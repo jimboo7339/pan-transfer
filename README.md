@@ -229,9 +229,12 @@ docker compose logs -f          # 看到 "PanTransfer 已启动 addr=:8935" 即�
 
 - **时区**：追剧定时按容器时区调度，compose 里 `TZ=Asia/Shanghai` 不要删。
 - **安全**：容器端口不要直接暴露公网。需要外网访问时，用 Nginx 反代 + HTTPS，
-  并在 设置 → 访问控制 里开启访问密码；反代终止 TLS 时加
+  并在 设置 → 访问控制 里开启访问密码；反代终止 TLS 时**必须**加
   `PAN_TRANSFER_SECURE_COOKIE=1` 与 `PAN_TRANSFER_ALLOWED_ORIGINS=https://你的域名`
-  （否则跨站请求会被拒绝）。
+  （多个域名逗号分隔，含协议与端口），改完 `docker compose up -d` 重建容器。
+  不配 `PAN_TRANSFER_ALLOWED_ORIGINS` 时，浏览器 Origin 与后端收到的内网 Host 不一致，
+  页面能打开、也能登录，但「测试连接」「预览分享链接」等 POST 会报 403「跨站请求被拒绝」；
+  403 文案会直接提示需要设置的 Origin 值。
 - **频率**：NAS 上同样不要调高定时频率，默认调度自带随机延迟；
   账号请求间隔默认 300ms，调大会拉长时间但更安全，调到 0 等于放弃这层保护。
 

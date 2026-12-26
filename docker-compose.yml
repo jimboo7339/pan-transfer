@@ -15,9 +15,10 @@ services:
       #   openssl rand -hex 32
       # - PAN_TRANSFER_MASTER_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       #
-      # 反向代理场景（反代终止 TLS、应用只看到 HTTP）需要下面两项：
+      # 反向代理 / 域名访问场景（反代终止 TLS、应用只看到内网 Host）需要下面两项：
       # - PAN_TRANSFER_SECURE_COOKIE=1        # 无条件给会话 Cookie 加 Secure
-      # - PAN_TRANSFER_ALLOWED_ORIGINS=https://pan.example.com   # 可信的外部 Origin
+      # - PAN_TRANSFER_ALLOWED_ORIGINS=https://pan.example.com   # 必填：浏览器的公网 Origin，多个用逗号分隔
+      #   不配的话页面能打开，但「测试连接」「预览分享链接」等 POST 会报 403「跨站请求被拒绝」
       #
       # 排障用（不推荐）：明文存储凭据
       # - PAN_TRANSFER_ALLOW_PLAINTEXT=1

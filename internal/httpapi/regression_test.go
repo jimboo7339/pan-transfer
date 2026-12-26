@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -89,6 +90,62 @@ func TestOriginAllowedIgnoresSpoofedForwardedHost(t *testing.T) {
 	r.Header.Set("X-Forwarded-Host", "")
 	if !srv.originAllowed(r) {
 		t.Fatal("同源 Origin 被拒绝")
+	}
+}
+
+// TestOriginAllowlistForReverseProxy 验证方案 A：反代终止 TLS 后，
+// 浏览器 Origin 为公网域名、后端 Host 为内网地址时，由白名单放行同源操作。
+func TestOriginAllowlistForReverseProxy(t *testing.T) {
+	srv, st := newTestServer(t)
+	if err := st.SetSetting(t.Context(), "auth_password", mustHashForTest(t, "pw12345")); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+	rec, out := doJSON(t, srv, http.MethodPost, "/api/auth/login", map[string]any{"password": "pw12345"})
+	_ = rec
+	data, _ := out["data"].(map[string]any)
+	tok, _ := data["token"].(string)
+
+	post := func(origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/accounts/1/probe", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Host = "127.0.0.1:8935"
+		req.Header.Set("Origin", origin)
+		res := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(res, req)
+		return res
+	}
+
+	// 未配白名单：403，且文案应给出可操作的修复提示。
+	bad := post("https://pan.example.com")
+	if bad.Code != http.StatusForbidden {
+		t.Fatalf("未配白名单时应 403，得到 %d（响应: %s）", bad.Code, bad.Body.String())
+	}
+	if !strings.Contains(bad.Body.String(), "PAN_TRANSFER_ALLOWED_ORIGINS=https://pan.example.com") {
+		t.Fatalf("403 文案缺少修复提示: %s", bad.Body.String())
+	}
+
+	// 配置白名单（带空格与末尾斜杠的容错）后，公网 Origin 应放行到业务层。
+	srv.deps.AllowedOrigins = "https://other.example.com, https://pan.example.com/ "
+	ok := post("https://pan.example.com")
+	if ok.Code == http.StatusForbidden {
+		t.Fatalf("白名单命中仍被拒绝: %s", ok.Body.String())
+	}
+	// 不在白名单的其它跨站 Origin 仍必须拒绝。
+	evil := post("https://evil.example")
+	if evil.Code != http.StatusForbidden {
+		t.Fatalf("白名单外的 Origin 应仍被拒绝，得到 %d", evil.Code)
+	}
+
+	// 登出端点同样应用白名单与一致的提示。
+	srv.deps.AllowedOrigins = ""
+	logout := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	logout.Host = "127.0.0.1:8935"
+	logout.Header.Set("Origin", "https://pan.example.com")
+	logoutRes := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(logoutRes, logout)
+	if logoutRes.Code != http.StatusForbidden ||
+		!strings.Contains(logoutRes.Body.String(), "PAN_TRANSFER_ALLOWED_ORIGINS=https://pan.example.com") {
+		t.Fatalf("登出应返回一致的 403 提示，得到 %d %s", logoutRes.Code, logoutRes.Body.String())
 	}
 }
 

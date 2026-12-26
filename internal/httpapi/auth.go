@@ -109,7 +109,7 @@ func (s *Server) checkAuth(r *http.Request) error {
 		return nil
 	}
 	if !s.originAllowed(r) {
-		return domain.Errorf(domain.CodePermissionDenied, "跨站请求被拒绝")
+		return s.crossOriginError(r)
 	}
 	token := ""
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
@@ -153,15 +153,38 @@ func (s *Server) originAllowed(r *http.Request) bool {
 	}
 	// Behind a reverse proxy the browser may see a different public origin than
 	// the Host the app received. Honour a configured allowlist in that case.
-	if extra := strings.TrimSpace(s.allowedOrigins()); extra != "" {
-		for _, o := range strings.Split(extra, ",") {
-			if strings.TrimSpace(o) == origin {
-				return true
-			}
-		}
+	if s.originInAllowlist(origin) {
+		return true
 	}
 	s.deps.Log.Warn("拒绝跨站请求", "origin", origin, "host", host, "path", r.URL.Path)
 	return false
+}
+
+// originInAllowlist 比对 PAN_TRANSFER_ALLOWED_ORIGINS（逗号分隔的完整 Origin，
+// 含协议与端口），容忍条目两端空格与末尾斜杠。
+func (s *Server) originInAllowlist(origin string) bool {
+	for _, o := range strings.Split(s.allowedOrigins(), ",") {
+		o = strings.TrimSuffix(strings.TrimSpace(o), "/")
+		if o != "" && o == origin {
+			return true
+		}
+	}
+	return false
+}
+
+// crossOriginError 给出可操作的 403 文案，而不是干巴巴一句"跨站请求被拒绝"。
+//
+// 反代 + 公网域名场景（PAN_TRANSFER_ALLOWED_ORIGINS 未配）是最高频的误伤：
+// 用户能打开页面、能登录，却在每个 POST 上撞 403，看日志才知道 Origin 不匹配。
+// 这里只回显浏览器自己发来的 Origin（不含内部 Host/代理拓扑），不泄露服务端信息。
+func (s *Server) crossOriginError(r *http.Request) error {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" && !s.originInAllowlist(origin) {
+		return domain.Errorf(domain.CodePermissionDenied,
+			"跨站请求被拒绝：Origin %s 不在允许列表中，请设置 PAN_TRANSFER_ALLOWED_ORIGINS=%s 后重启服务",
+			origin, origin)
+	}
+	return domain.Errorf(domain.CodePermissionDenied, "跨站请求被拒绝")
 }
 
 // allowedOrigins returns the optional extra-origin allowlist.

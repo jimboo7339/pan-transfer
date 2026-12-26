@@ -643,7 +643,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // 而攻击者的页面无法伪造）。
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if !s.originAllowed(r) {
-		writeErr(w, domain.Errorf(domain.CodePermissionDenied, "跨站请求被拒绝"))
+		writeErr(w, s.crossOriginError(r))
 		return
 	}
 	s.clearSessionCookie(w)
