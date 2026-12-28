@@ -114,8 +114,13 @@ func (s *Server) checkAuth(r *http.Request) error {
 	if !s.authEnabled(ctx) {
 		return nil
 	}
-	if s.validBearer(r) {
-		return nil
+	// 显式带了 Bearer 但已失效：直接要求重新登录，不要再走 Origin 校验，
+	// 否则用户会看到误导性的「跨站请求被拒绝」而不是「会话已过期」。
+	if bearer := bearerToken(r); bearer != "" {
+		if s.verifySession(ctx, bearer) {
+			return nil
+		}
+		return domain.Errorf(domain.CodeAuthExpired, "未登录或会话已过期")
 	}
 	if !s.originAllowed(r) {
 		return s.crossOriginError(r)
@@ -139,20 +144,27 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimPrefix(auth, "Bearer ")
 }
 
-// validBearer 校验 Bearer 会话是否有效（有效即无需 Origin 校验）。
-func (s *Server) validBearer(r *http.Request) bool {
-	token := bearerToken(r)
-	return token != "" && s.verifySession(r.Context(), token)
-}
-
-// originAllowed rejects cross-site browser requests.
+// originAllowed rejects cross-site browser requests (CSRF protection for the
+// HttpOnly cookie fallback path).
 //
-// A browser attaches the HttpOnly cookie to every same-origin request, so without
-// this check any page the user visits could POST /api/tasks/{id}/run and burn
-// their account's rate limit. Requests with no Origin header (curl, server-side
-// callers, same-origin navigations) are allowed: they cannot be CSRF.
+// 浏览器在跨域请求里会自动带 Origin，但 Origin 必须与后端看到的 Host 比对；
+// 反代改写 Host（公网域名 → 内网容器地址）时这个比对会误伤同源请求。
+// Fetch Metadata 头由浏览器强制设置、页面 JS 无法覆写，且反代不会改写：
+// Sec-Fetch-Site: same-origin 是最可靠的同源信号，优先采信。
+// 非浏览器 / 旧浏览器（无 Sec-Fetch-Site）继续按 Origin 与白名单判定。
 func (s *Server) originAllowed(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	site := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
+	// same-origin：浏览器确认请求来自同一站点，不受反代 Host 改写影响。
+	// same-site 不放行（同一 eTLD+1 下的不同子域仍可能是不同应用）。
+	if site == "same-origin" {
+		return true
+	}
+	// 跨站信号明确时立即拒绝，避免依赖反代后的 Host 比对。
+	if site != "" && site != "none" {
+		s.deps.Log.Warn("拒绝跨站请求", "origin", origin, "host", r.Host, "site", site, "path", r.URL.Path)
+		return false
+	}
 	if origin == "" {
 		return true
 	}

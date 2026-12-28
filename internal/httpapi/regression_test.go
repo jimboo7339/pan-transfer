@@ -151,6 +151,50 @@ func TestOriginAllowlistForReverseProxy(t *testing.T) {
 	}
 }
 
+// TestSecFetchSiteSameOriginBypassesProxyHostMismatch 验证浏览器 Fetch Metadata
+// 是反代场景最可靠的同源信号：Host 被反代改写、无白名单时仍放行；
+// cross-site 明确跨站时必须拒绝；失效 Bearer 应返回 401 而非误导性的 403。
+func TestSecFetchSiteSameOriginBypassesProxyHostMismatch(t *testing.T) {
+	srv, st := newTestServer(t)
+	if err := st.SetSetting(t.Context(), "auth_password", mustHashForTest(t, "pw12345")); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+	_, out := doJSON(t, srv, http.MethodPost, "/api/auth/login", map[string]any{"password": "pw12345"})
+	data, _ := out["data"].(map[string]any)
+	tok, _ := data["token"].(string)
+
+	post := func(origin, site, bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/accounts/1/probe", nil)
+		req.Host = "127.0.0.1:8935"
+		req.Header.Set("Origin", origin)
+		if site != "" {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		} else {
+			req.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
+		}
+		res := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(res, req)
+		return res
+	}
+
+	// 现代浏览器同源 POST：Sec-Fetch-Site: same-origin 直接放行，无白名单。
+	if res := post("https://pan.example.com", "same-origin", ""); res.Code == http.StatusForbidden {
+		t.Fatalf("same-origin 请求不应被 403 拒绝: %s", res.Body.String())
+	}
+	// 跨站请求即使伪造 Origin 也必须拒绝。
+	if res := post("https://pan.example.com", "cross-site", ""); res.Code != http.StatusForbidden {
+		t.Fatalf("cross-site 请求应被 403 拒绝，得到 %d", res.Code)
+	}
+	// 失效 Bearer 应明确报会话过期，而不是「跨站请求被拒绝」。
+	res := post("https://pan.example.com", "same-origin", "invalid.token")
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("失效 Bearer 应返回 401，得到 %d: %s", res.Code, res.Body.String())
+	}
+}
+
 // TestHealthReadyWithNilStore 验证 Store 未注入/还原失败置 nil 时
 // /api/health/ready 返回 503 而不是 panic（该端点不套 wrap）。
 func TestHealthReadyWithNilStore(t *testing.T) {

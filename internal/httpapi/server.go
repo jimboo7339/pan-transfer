@@ -640,9 +640,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // 早先它完全裸奔：任何人（无需登录）POST 一次就能 bumpSessionVersion，
 // 把用户所有已签发 token 全部作废，而且能被任意网页通过 form POST 触发。
 // 校验方式：SPA 显式携带 Bearer 时凭 token 认证（天然免疫 CSRF），
-// 否则要求 Origin 同源，拒绝跨站 form POST。
+// 否则要求同源（Fetch Metadata / Origin），拒绝跨站 form POST。
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if !s.validBearer(r) && !s.originAllowed(r) {
+	// 带 Authorization: Bearer 的跨站请求会被 CORS 预检拦下，无法伪造。
+	if bearerToken(r) == "" && !s.originAllowed(r) {
 		writeErr(w, s.crossOriginError(r))
 		return
 	}
